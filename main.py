@@ -4,10 +4,12 @@
 Copies the bundled wordless visual-comedy image to /output/entry.png.
 """
 import os
+import struct
 
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 MAX_BYTES = 1024 * 1024  # gate: at most 1 MiB
+EXPECTED_SIZE = (1024, 1024)  # gate: exactly 1024 by 1024 pixels
 
 
 def _load_image(path: str) -> bytes:
@@ -17,6 +19,9 @@ def _load_image(path: str) -> bytes:
         raise ValueError("entry.png is not a PNG file")
     if len(data) > MAX_BYTES:
         raise ValueError(f"entry.png is {len(data)} bytes, over the 1 MiB gate")
+    # IHDR width/height sit right after the 8-byte magic, length and "IHDR".
+    if struct.unpack(">II", data[16:24]) != EXPECTED_SIZE:
+        raise ValueError("entry.png is not 1024 by 1024 pixels")
     return data
 
 
