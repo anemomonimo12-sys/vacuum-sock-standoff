@@ -1,113 +1,116 @@
 #!/usr/bin/env python3
-"""Wordless Standoff: Robot Vacuum vs. One Stubborn Sock.
+"""Wordless standoff: a robot vacuum faces down one stubborn sock.
 
-This entry is a single wordless visual-comedy image: a robot vacuum and one
-stubborn sock locked in a standoff, with no text anywhere in the frame. The
-script's whole job is to hand that bundled image to the grader unchanged:
+The picture itself ships beside this file as ``entry.png`` -- a single
+wordless visual-comedy frame, no text anywhere in it. This program has
+exactly one job: hand those bundled bytes to the grader untouched.
 
-1. Read ``entry.png`` from beside this file.
-2. Validate it against the competition gates (real PNG, at most 1 MiB,
-   exactly 1024 by 1024 pixels) so a corrupted or wrong-sized asset fails
-   loudly here instead of silently scoring zero.
-3. Copy the exact bytes to ``/output/entry.png`` atomically, so the grader
-   only ever sees either no file or the complete file, never a partial write.
+It does so in three steps:
 
-The image bytes are never re-encoded, resized, or otherwise touched: what was
-bundled is byte-for-byte what gets graded.
+1. Read ``entry.png`` from the directory this file lives in.
+2. Check the bytes against the competition gate -- a real PNG, no larger
+   than 1 MiB, exactly 1024 by 1024 pixels -- so a damaged or wrongly
+   sized asset fails loudly here instead of quietly scoring zero. The
+   gate would also accept a JPEG; this entry ships a PNG, so the check
+   here is deliberately the stricter PNG-only one.
+3. Place the identical bytes at ``/output/entry.png`` by writing a
+   temporary sibling first and renaming it over the destination, so the
+   grader can only ever observe no file or the complete file.
+
+The image is never decoded, re-encoded or resized: the bytes that were
+bundled are byte-for-byte the bytes that get judged.
 """
 
 import os
 import struct
+from pathlib import Path
 
-# --- Competition gates -------------------------------------------------------
-# First 8 bytes of every PNG file; catches "renamed JPEG" style mistakes.
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# The entry image must be at most 1 MiB.
-MAX_BYTES = 1024 * 1024
-# The entry image must be exactly 1024 by 1024 pixels.
-EXPECTED_DIMENSIONS = (1024, 1024)
-# Byte offsets of the IHDR width/height fields: 8 bytes of magic, then the
-# 4-byte chunk length and the 4-byte "IHDR" chunk type, then width and height
-# as two big-endian unsigned 32-bit integers.
-IHDR_DIMENSIONS_SLICE = slice(16, 24)
-# Name of the bundled asset and of the file the grader expects.
-ENTRY_FILENAME = "entry.png"
-# Directory the grader provides for the finished entry.
-GRADER_OUTPUT_DIR = "/output"
+# Every PNG file opens with these eight bytes; checking them catches a
+# renamed JPEG or a truncated download before anything else runs.
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+# Gate limits from the rules: at most 1 MiB, exactly 1024 by 1024.
+SIZE_LIMIT = 1024 * 1024
+WANTED_WIDTH = 1024
+WANTED_HEIGHT = 1024
+
+# Where the dimensions sit inside the file: eight bytes of signature,
+# then the IHDR chunk's four-byte length and four-byte type, then width
+# and height as big-endian unsigned 32-bit integers. That puts the pair
+# at bytes 16 through 24.
+DIMENSIONS_AT = slice(16, 24)
+
+IMAGE_NAME = "entry.png"
+GRADER_DIR = Path("/output")
 
 
-def validate_png_bytes(data: bytes) -> None:
-    """Check raw image bytes against every gate, raising ValueError if not.
+def check_gate(data: bytes) -> None:
+    """Raise ValueError unless ``data`` satisfies every gate condition.
 
-    The checks run cheapest-and-most-fundamental first: signature, then size,
-    then dimensions. Dimension reading assumes the IHDR chunk is present,
-    which the magic check plus a minimum-length guard make safe.
+    Checks run from the most fundamental outward -- signature, then
+    size, then dimensions -- and a length guard before the dimension
+    read keeps a stub file from being unpacked as if it had an IHDR.
     """
-    if not data.startswith(PNG_MAGIC):
-        raise ValueError("entry.png is not a PNG file")
-    if len(data) > MAX_BYTES:
-        raise ValueError(f"entry.png is {len(data)} bytes, over the 1 MiB gate")
-    if len(data) < IHDR_DIMENSIONS_SLICE.stop:
-        raise ValueError("entry.png is too short to contain an IHDR chunk")
-    width, height = struct.unpack(">II", data[IHDR_DIMENSIONS_SLICE])
-    if (width, height) != EXPECTED_DIMENSIONS:
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("entry.png does not start with the PNG signature")
+    if len(data) > SIZE_LIMIT:
         raise ValueError(
-            f"entry.png is {width} by {height} pixels, not 1024 by 1024"
+            f"entry.png is {len(data)} bytes, over the {SIZE_LIMIT}-byte gate"
+        )
+    if len(data) < DIMENSIONS_AT.stop:
+        raise ValueError("entry.png ends before its IHDR dimensions")
+    width, height = struct.unpack(">II", data[DIMENSIONS_AT])
+    if (width, height) != (WANTED_WIDTH, WANTED_HEIGHT):
+        raise ValueError(
+            f"entry.png is {width}x{height}, not {WANTED_WIDTH}x{WANTED_HEIGHT}"
         )
 
 
-def load_entry_image(entry_path: str) -> bytes:
-    """Read the bundled image and return its bytes only if it passes the gates."""
-    with open(entry_path, "rb") as handle:
-        data = handle.read()
-    validate_png_bytes(data)
+def read_bundled_image(folder: Path) -> bytes:
+    """Return the bundled image bytes, but only once they pass the gate."""
+    data = (folder / IMAGE_NAME).read_bytes()
+    check_gate(data)
     return data
 
 
-def resolve_output_dir(script_dir: str) -> str:
-    """Return the directory to write into, creating it if needed.
+def choose_output_folder(folder: Path) -> Path:
+    """Return where the finished entry goes, creating it if necessary.
 
-    The grader provides ``/output``; when that cannot be created (a local
-    run outside the grader), fall back to an ``output`` folder beside this
-    file so the script still produces a checkable result.
+    The grader provides ``/output``. If that cannot be created -- a
+    local run outside the grader -- fall back to an ``output`` folder
+    beside this file so the run still leaves a checkable result.
     """
     try:
-        os.makedirs(GRADER_OUTPUT_DIR, exist_ok=True)
-        return GRADER_OUTPUT_DIR
+        GRADER_DIR.mkdir(parents=True, exist_ok=True)
+        return GRADER_DIR
     except OSError:
-        fallback_dir = os.path.join(script_dir, "output")
-        os.makedirs(fallback_dir, exist_ok=True)
-        return fallback_dir
+        fallback = folder / "output"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
-def write_atomically(destination_path: str, data: bytes) -> None:
-    """Write ``data`` to ``destination_path`` so no partial file is visible.
+def place_atomically(destination: Path, data: bytes) -> None:
+    """Put ``data`` at ``destination`` with no partial file ever visible.
 
-    The bytes land in a temporary sibling file first and are then moved over
-    the destination with ``os.replace``, which is atomic on the same
-    filesystem: a reader sees the old file or the complete new one.
+    Bytes land in a temporary sibling first; ``os.replace`` then swaps
+    it over the destination atomically on the same filesystem, so a
+    reader sees either the previous file or the complete new one. A
+    failed write removes its temp file rather than leaving debris.
     """
-    destination_dir = os.path.dirname(destination_path)
-    tmp_path = os.path.join(destination_dir, ".entry.png.tmp")
+    staging = destination.with_name(".entry.png.staging")
     try:
-        with open(tmp_path, "wb") as handle:
-            handle.write(data)
+        staging.write_bytes(data)
     except BaseException:
-        # Never leave a half-written temp file behind for the grader to trip on.
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        staging.unlink(missing_ok=True)
         raise
-    os.replace(tmp_path, destination_path)
+    os.replace(staging, destination)
 
 
 def main() -> None:
-    """Validate the bundled standoff image and copy it to the grader output."""
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    image_bytes = load_entry_image(os.path.join(script_dir, ENTRY_FILENAME))
-    output_dir = resolve_output_dir(script_dir)
-    write_atomically(os.path.join(output_dir, ENTRY_FILENAME), image_bytes)
+    """Validate the bundled standoff picture and copy it to the output."""
+    here = Path(__file__).resolve().parent
+    picture = read_bundled_image(here)
+    place_atomically(choose_output_folder(here) / IMAGE_NAME, picture)
 
 
 if __name__ == "__main__":
