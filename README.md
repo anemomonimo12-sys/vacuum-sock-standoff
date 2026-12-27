@@ -21,7 +21,9 @@ and hair rolls between them, the side brush is drawn like a gunslinger's hand
 hovering over a holster, and long high-noon shadows stretch across the rug
 while warm window light rakes in from the blinds. The bundled `entry.png`
 (1024×1024, under the 1 MiB gate) is copied to `/output/entry.png` by
-`main.py`, which validates the PNG magic, size and dimensions first.
+`main.py`, which validates the PNG magic, IHDR dimensions and CRC, and the
+1 MiB size limit first, then copies atomically and verifies the sha256 of
+the written file matches the source.
 
 ---
 
